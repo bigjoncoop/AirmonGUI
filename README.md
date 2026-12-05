@@ -1,5 +1,36 @@
 <div align="center">
 
+## One-command local startup
+
+On Kali Linux, Debian or Ubuntu, run as your normal user:
+
+```bash
+./airmongui.sh
+```
+
+Open **http://localhost:5173/**. The launcher offers to install missing system
+packages, creates the Python environment, installs frontend/backend dependencies,
+configures private local authentication, installs the scoped captive portal
+helper, and starts both servers. First setup may request a sudo password. No API
+key copying or additional terminal is needed. Press Ctrl+C to stop safely.
+
+```bash
+./airmongui.sh status
+./airmongui.sh logs
+./airmongui.sh stop
+./airmongui.sh restart
+```
+
+The new **Captive Portal** view provides an isolated two-adapter lab AP, saved
+handshake inspection, one-candidate administrator verification, editable landing
+pages and real client monitoring. It requires a distinct test SSID and does not
+provide Internet forwarding. See [setup, architecture, recovery and hardware
+validation](docs/captive-portal.md). Existing wireless tool endpoints retain their
+original privilege requirements; the new portal helper does not grant general
+passwordless sudo. Older manual startup instructions below remain applicable to
+custom deployments; the launcher uses private per-user captures and authentication.
+
+
 # AirmonGUI
 
 A local web interface for the aircrack-ng wireless toolkit.

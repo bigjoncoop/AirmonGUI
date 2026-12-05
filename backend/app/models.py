@@ -363,6 +363,10 @@ class MonitorResponse(BaseModel):
     interfaces: List[InterfaceInfo] = Field(
         default_factory=list, description="Refreshed interface list after the action."
     )
+    network_restore: Optional[str] = Field(
+        None,
+        description="On a 'stop' action, the result of restarting NetworkManager so normal Wi-Fi returns.",
+    )
 
 
 class ToolCheckResponse(BaseModel):

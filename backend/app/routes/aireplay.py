@@ -4,6 +4,8 @@ import signal
 import subprocess
 import time
 
+from ..utils import guard_portal_adapter
+
 from fastapi import APIRouter, HTTPException, Path
 
 from ..config import CAPTURE_DIR
@@ -60,6 +62,7 @@ def _stop_process(process: subprocess.Popen, timeout: int = 3) -> None:
 
 
 def _build_deauth_command(request: DeauthRequest) -> tuple[list[str], str, dict | None, list[str]]:
+    guard_portal_adapter(request.interface)
     iface = request.interface.strip()
     if not iface or "/" in iface or ".." in iface:
         raise HTTPException(status_code=400, detail="Invalid interface name")
@@ -193,6 +196,7 @@ def start_deauth(request: DeauthRequest) -> dict:
     Start `aireplay-ng --deauth` as a background job in its own process group so it can
     be cancelled later. Returns immediately with a job id to poll.
     """
+    guard_portal_adapter(request.interface)
     enforce_job_quota()
     command, iface, channel_result, stopped_scan_jobs = _build_deauth_command(request)
     job_id = new_job_id()

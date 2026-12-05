@@ -1,5 +1,6 @@
 import { ref } from 'vue'
 import { api } from '../api/index.js'
+import { useHandshakeMulti } from './useHandshakeMulti.js'
 import { useLogs } from './useLogs.js'
 import { useToast } from './useToast.js'
 
@@ -67,7 +68,11 @@ export function useHandshake() {
 
   async function resume() {
     const jobs = await loadJobs()
-    const active = jobs.find((item) => item.running)
+    // Captures launched from the multi-target panel are managed there; don't adopt them here.
+    const { rows: multiRows } = useHandshakeMulti()
+    const active = jobs.find(
+      (item) => item.running && !multiRows.some((r) => r.jobId === item.job_id)
+    )
     if (!active) return null
 
     captureJob.value = active

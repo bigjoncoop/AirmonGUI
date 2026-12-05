@@ -1,11 +1,13 @@
 import csv
 import glob
+import io
 import os
 import re
 import subprocess
+import threading
 import time
 import uuid
-from typing import List
+from typing import List, Optional, Tuple
 
 from fastapi import HTTPException
 
@@ -335,8 +337,109 @@ def parse_airmon_interfaces(output: str) -> List[dict]:
     return parsed
 
 
+def read_privileged_text(path: str) -> str | None:
+    """Read a text file, falling back to a privileged read when it is denied.
+
+    airodump-ng runs under sudo, so its .csv/.cap output is owned by root with
+    mode 0600. The backend runs unprivileged and cannot open those files
+    directly, which previously surfaced as an HTTP 500 on every results poll.
+    When a direct read is refused, re-read through the same sudo prefix used to
+    launch the tool.
+    """
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as handle:
+            return handle.read()
+    except PermissionError:
+        result = run_command(command_prefix() + ["cat", path], timeout=30)
+        if result["success"]:
+            return result["stdout"]
+        return None
+    except OSError:
+        return None
+
+
+# Keep the most recent slice of a tool's output on disk. airodump-ng (and other
+# aircrack-ng tools) repaint their full ANSI screen many times per second, so a
+# plain stdout redirect grows the log without bound — scans were leaving behind
+# .log files of several hundred MB each. The latest screen frame always holds the
+# current table, so a trailing window loses nothing useful.
+DEFAULT_LOG_CAP_BYTES = 256 * 1024
+
+
+def _write_capped_log(log_path: str, data: bytes) -> None:
+    """Replace the log with the given bytes, without following a symlink."""
+    try:
+        fd = os.open(
+            log_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600
+        )
+        try:
+            os.write(fd, data)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+def _drain_to_capped_log(process: subprocess.Popen, log_path: str, cap_bytes: int) -> None:
+    buf = bytearray()
+    last_flush = 0.0
+    stream = process.stdout
+    try:
+        while True:
+            chunk = stream.read(4096)
+            if not chunk:
+                break
+            buf.extend(chunk)
+            if len(buf) > cap_bytes:
+                del buf[: len(buf) - cap_bytes]
+            now = time.monotonic()
+            # Throttle disk writes: airodump-ng emits many KB/s, but one flush a
+            # second keeps the on-disk tail fresh without constant rewriting.
+            if now - last_flush >= 1.0:
+                _write_capped_log(log_path, bytes(buf))
+                last_flush = now
+    except (OSError, ValueError):
+        pass
+    finally:
+        _write_capped_log(log_path, bytes(buf))
+        try:
+            stream.close()
+        except OSError:
+            pass
+
+
+def start_capped_log(
+    command: List[str], log_path: str, cap_bytes: int = DEFAULT_LOG_CAP_BYTES
+) -> Tuple[subprocess.Popen, threading.Thread]:
+    """Launch a process, draining its output into a size-capped log file.
+
+    Returns the process and the daemon thread draining it. The thread keeps only
+    the trailing ``cap_bytes`` of output on disk, so a long-running, chatty tool
+    cannot fill the capture directory.
+    """
+    # Create the file up front so a results poll finds it before the first flush.
+    secure_open(log_path, "w").close()
+    process = subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        bufsize=0,
+    )
+    thread = threading.Thread(
+        target=_drain_to_capped_log,
+        args=(process, log_path, cap_bytes),
+        daemon=True,
+    )
+    thread.start()
+    return process, thread
+
+
 def parse_airodump_csv(path: str) -> dict:
     if not os.path.exists(path):
+        return {"networks": [], "clients": []}
+
+    content = read_privileged_text(path)
+    if content is None:
         return {"networks": [], "clients": []}
 
     networks: List[dict] = []
@@ -344,29 +447,74 @@ def parse_airodump_csv(path: str) -> dict:
     section = "networks"
     headers: List[str] = []
 
-    with open(path, "r", encoding="utf-8", errors="ignore") as handle:
-        reader = csv.reader(handle)
-        for row in reader:
-            if not row:
-                section = "separator"
-                headers = []
-                continue
-            if row[0].strip().lower() == "station mac":
-                section = "clients"
-                headers = [col.strip() for col in row]
-                continue
-            if section == "separator":
-                headers = [col.strip() for col in row]
-                section = "networks"
-                continue
-            if not headers:
-                headers = [col.strip() for col in row]
-                continue
+    reader = csv.reader(io.StringIO(content))
+    for row in reader:
+        if not row:
+            section = "separator"
+            headers = []
+            continue
+        if row[0].strip().lower() == "station mac":
+            section = "clients"
+            headers = [col.strip() for col in row]
+            continue
+        if section == "separator":
+            headers = [col.strip() for col in row]
+            section = "networks"
+            continue
+        if not headers:
+            headers = [col.strip() for col in row]
+            continue
 
-            entry = {headers[i]: row[i].strip() for i in range(min(len(headers), len(row)))}
-            if section == "clients":
-                clients.append(entry)
-            else:
-                networks.append(entry)
+        entry = {headers[i]: row[i].strip() for i in range(min(len(headers), len(row)))}
+        if section == "clients":
+            clients.append(entry)
+        else:
+            networks.append(entry)
 
     return {"networks": networks, "clients": clients}
+
+
+def restart_network_manager() -> dict:
+    """Best-effort (re)start of NetworkManager after monitor mode.
+
+    `airmon-ng check kill` stops NetworkManager (and friends) so they cannot
+    reclaim the adapter, but nothing ever starts them again — leaving the host
+    with no normal Wi-Fi once monitor mode is turned off. `systemctl start` is a
+    no-op when the service is already running, so this is safe to call whenever
+    monitor mode is stopped or the app shuts down.
+
+    Returns ``{"restarted": bool, "detail": str}``; never raises.
+    """
+    attempts: List[str] = []
+    restarted = False
+    for service in ("NetworkManager", "network-manager"):
+        res = run_command(command_prefix() + ["systemctl", "start", service], timeout=30)
+        if res["success"]:
+            attempts.append(f"{service}: started")
+            restarted = True
+            break
+        err = (res.get("stderr") or "").lower()
+        # "Unit network-manager.service not found" → try the other name quietly.
+        if "not found" in err or "could not be found" in err:
+            continue
+        attempts.append(f"{service}: {res.get('stderr') or 'failed'}")
+    if not attempts:
+        attempts.append("no NetworkManager service found")
+    return {"restarted": restarted, "detail": "; ".join(attempts)}
+
+
+def guard_portal_adapter(interface: str | None = None) -> None:
+    """Prevent legacy wireless operations from changing a reserved portal radio."""
+    from .portal.service import manager
+    active = manager.last.get('state') not in ('stopped', None)
+    reserved = [manager.last.get('configuration', {}).get('interface')] if active else []
+    if manager.scan_interface:
+        reserved.append(manager.scan_interface)
+    for name in filter(None, reserved):
+        if interface is None or interface == name:
+            raise HTTPException(409, 'Adapter is reserved by Captive Portal. Stop its session or scan first.')
+        from pathlib import Path
+        first = Path('/sys/class/net', name, 'phy80211')
+        second = Path('/sys/class/net', interface, 'phy80211')
+        if first.exists() and second.exists() and first.resolve() == second.resolve():
+            raise HTTPException(409, 'Physical radio is reserved by Captive Portal')

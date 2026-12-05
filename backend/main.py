@@ -22,9 +22,11 @@ from app.config import (
 )
 from app.models import HealthResponse
 from app.routes import airodump, aireplay, aircrack, captures, handshake, interfaces, terminal
+from app.portal.service import HELPER as PORTAL_HELPER, manager as portal_manager
+from app.routes import portal
 from app.security import require_token
 from app.state import JOBS
-from app.utils import ensure_capture_dir
+from app.utils import ensure_capture_dir, restart_network_manager
 
 # Captures and logs can hold handshakes, client MACs, and recovered passphrases.
 # Default new files to owner-only (child tools like airodump-ng inherit this), and
@@ -68,7 +70,18 @@ async def lifespan(_app: FastAPI):
             file=sys.stderr,
             flush=True,
         )
-    yield
+    if os.path.exists(PORTAL_HELPER):
+        try:
+            portal_manager.call('status')  # recover an interrupted session before UI use
+        except Exception as exc:
+            print(f'Captive portal recovery needs attention: {exc}', file=sys.stderr)
+    try:
+        yield
+    finally:
+        try:
+            portal_manager.close()
+        except Exception as exc:
+            print(f'Captive portal cleanup needs attention: {exc}', file=sys.stderr)
     for job in list(JOBS.values()):
         process = job.get("process")
         if process and process.poll() is None:
@@ -91,6 +104,14 @@ async def lifespan(_app: FastAPI):
                 log_handle.close()
             except OSError:
                 pass
+
+    # Hand the radios back to normal Wi-Fi on shutdown: monitor mode leaves
+    # NetworkManager stopped (airmon-ng check kill), so without this the host is
+    # left with no connectivity after the app exits. A no-op if it is running.
+    try:
+        restart_network_manager()
+    except Exception as exc:
+        print(f'NetworkManager restore needs attention: {exc}', file=sys.stderr)
 
 _TAGS = [
     {
@@ -193,6 +214,7 @@ app.include_router(aireplay.router, prefix="/api", dependencies=_auth)
 app.include_router(aircrack.router, prefix="/api", dependencies=_auth)
 app.include_router(captures.router, prefix="/api", dependencies=_auth)
 app.include_router(handshake.router, prefix="/api", dependencies=_auth)
+app.include_router(portal.router, prefix="/api", dependencies=_auth)
 
 # The terminal is an arbitrary-command shell. Register it only when explicitly
 # enabled; the route itself still checks the token, Origin, and root state.

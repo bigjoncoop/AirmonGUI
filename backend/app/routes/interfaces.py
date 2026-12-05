@@ -1,3 +1,5 @@
+from ..utils import guard_portal_adapter
+
 from fastapi import APIRouter, HTTPException
 
 from ..models import (
@@ -8,7 +10,7 @@ from ..models import (
     MonitorResponse,
     ToolCheckResponse,
 )
-from ..utils import command_prefix, parse_airmon_interfaces, run_command
+from ..utils import command_prefix, parse_airmon_interfaces, restart_network_manager, run_command
 
 router = APIRouter(tags=["interfaces"])
 
@@ -68,12 +70,28 @@ def monitor_action(request: MonitorRequest) -> dict:
     then return the command output together with a freshly parsed interface list so
     the UI can update immediately.
     """
+    guard_portal_adapter(request.interface)
     if request.action not in {"start", "stop"}:
         raise HTTPException(status_code=400, detail="Action must be 'start' or 'stop'")
     iface = request.interface.strip()
     if not iface or "/" in iface or ".." in iface:
         raise HTTPException(status_code=400, detail="Invalid interface name")
     result = run_command(command_prefix() + ["airmon-ng", request.action, iface], timeout=120)
+
+    # Stopping monitor mode should hand the radio back to normal Wi-Fi, but
+    # airmon-ng's check-kill leaves NetworkManager stopped. Restart it so the
+    # host regains connectivity, and report what happened instead of silently
+    # claiming a restart that never occurred.
+    if request.action == "stop":
+        restore = restart_network_manager()
+        result["network_restore"] = restore["detail"]
+        note = (
+            f"NetworkManager restarted ({restore['detail']})."
+            if restore["restarted"]
+            else f"Could not restart NetworkManager: {restore['detail']}."
+        )
+        result["stdout"] = f"{result.get('stdout', '')}\n{note}".strip()
+
     # Return refreshed interface list so UI can update immediately
     iface_data = run_command(command_prefix() + ["airmon-ng"])
     result["interfaces"] = _enrich_with_macs(parse_airmon_interfaces(iface_data["stdout"]))
@@ -91,6 +109,7 @@ def check_kill() -> dict:
     Run global `airmon-ng check kill` to stop processes that interfere with
     monitor mode across wireless interfaces.
     """
+    guard_portal_adapter()
     return run_command(command_prefix() + ["airmon-ng", "check", "kill"], timeout=60)
 
 

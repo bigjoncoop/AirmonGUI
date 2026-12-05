@@ -5,6 +5,23 @@
       <p class="page-subtitle">aireplay-ng · send deauthentication frames</p>
     </div>
 
+    <!-- Single / Multi mode toggle -->
+    <div class="flex items-center gap-1 bg-slate-900/60 border border-slate-700/60 rounded-xl p-1 w-max">
+      <button
+        @click="mode = 'single'"
+        :class="['px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors',
+          mode === 'single' ? 'bg-cyber-500/20 text-cyber-300' : 'text-slate-400 hover:text-slate-200']"
+      >Single target</button>
+      <button
+        @click="mode = 'multi'"
+        :class="['px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors',
+          mode === 'multi' ? 'bg-cyber-500/20 text-cyber-300' : 'text-slate-400 hover:text-slate-200']"
+      >Multi-target (×3)</button>
+    </div>
+
+    <MultiTargetDeauth v-if="mode === 'multi'" />
+
+    <template v-if="mode === 'single'">
     <!-- Legal disclaimer -->
     <div class="alert-warning">
       <span class="text-xl shrink-0">⚠</span>
@@ -309,12 +326,15 @@
         </table>
       </div>
     </div>
+    </template>
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { api } from '../api/index.js'
+import MultiTargetDeauth from '../components/MultiTargetDeauth.vue'
+import { useDeauthMulti } from '../composables/useDeauthMulti.js'
 import { useInterfaces } from '../composables/useInterfaces.js'
 import { useLogs } from '../composables/useLogs.js'
 import { useScan } from '../composables/useScan.js'
@@ -331,6 +351,15 @@ const logs = useLogs()
 const deauthLogs = computed(() =>
   logs.entries.value.filter((e) => e.command && e.command.includes('deauth'))
 )
+
+const mode = ref('single')  // 'single' | 'multi'
+
+// Jobs launched from the multi-target panel are owned there; the single-target
+// view must not adopt or cancel them (that would kill a parallel run on nav away).
+const { rows: multiDeauthRows } = useDeauthMulti()
+function isMultiDeauthJob(id) {
+  return Boolean(id) && multiDeauthRows.some((r) => r.jobId === id)
+}
 
 const form = reactive({
   interface: '',
@@ -457,7 +486,7 @@ async function cancelDeauth() {
 async function resumeDeauth() {
   try {
     const data = await api.aireplay.deauthJobs()
-    const active = (data.jobs || []).find((job) => job.running)
+    const active = (data.jobs || []).find((job) => job.running && !isMultiDeauthJob(job.job_id))
     if (!active) return
     deauthJobId.value = active.job_id
     form.interface = active.interface || form.interface
@@ -498,7 +527,8 @@ onMounted(async () => {
 
 onUnmounted(() => {
   // Stop the backend deauth job and the recursive poll loop on navigation away.
-  if (deauthJobId.value) cancelDeauth()
+  // Leave multi-target jobs alone — they are managed by the multi-target panel.
+  if (deauthJobId.value && !isMultiDeauthJob(deauthJobId.value)) cancelDeauth()
   else clearTimeout(deauthPollTimer)
 })
 

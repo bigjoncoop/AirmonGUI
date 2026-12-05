@@ -1,5 +1,8 @@
+import os
 import subprocess
 import time
+
+from ..utils import guard_portal_adapter
 
 from fastapi import APIRouter, HTTPException, Path
 
@@ -23,7 +26,7 @@ from ..utils import (
     parse_airodump_csv,
     safe_capture_path,
     sanitize_name,
-    secure_open,
+    start_capped_log,
     set_interface_channel,
 )
 
@@ -79,6 +82,7 @@ def start_airodump(request: AirodumpStartRequest) -> dict:
     interface is locked to it first; output is written to `.cap`/`.csv`/`.log` files
     in the capture directory. Poll `GET /api/airodump/results/{job_id}` for parsed data.
     """
+    guard_portal_adapter(request.interface)
     if not request.interface:
         raise HTTPException(status_code=400, detail="Interface is required")
     enforce_job_quota()
@@ -136,12 +140,9 @@ def start_airodump(request: AirodumpStartRequest) -> dict:
     if request.bssid:
         command += ["--bssid", request.bssid]
 
-    log_handle = secure_open(log_path, "w")
-    try:
-        process = subprocess.Popen(command, stdout=log_handle, stderr=log_handle, text=True)
-    except Exception:
-        log_handle.close()
-        raise
+    # airodump-ng repaints its screen continuously; drain it into a size-capped
+    # log so a long scan cannot grow the file to hundreds of MB.
+    process, log_thread = start_capped_log(command, log_path)
 
     job_id = new_job_id()
     JOBS[job_id] = {
@@ -154,7 +155,7 @@ def start_airodump(request: AirodumpStartRequest) -> dict:
         "cap_path": cap_path,
         "log_path": log_path,
         "start_time": int(time.time()),
-        "log_handle": log_handle,
+        "log_thread": log_thread,
         "channel_result": channel_result,
     }
 
@@ -189,9 +190,11 @@ def stop_airodump(request: AirodumpStopRequest) -> dict:
         except subprocess.TimeoutExpired:
             process.kill()
 
-    log_handle = job.get("log_handle")
-    if log_handle and not log_handle.closed:
-        log_handle.close()
+    # The drain thread exits on its own once the process closes its pipe; wait
+    # briefly so the final log flush lands before we report the job stopped.
+    log_thread = job.get("log_thread")
+    if log_thread:
+        log_thread.join(timeout=5)
 
     return {"success": True, "job_id": request.job_id}
 
@@ -232,8 +235,16 @@ def airodump_results(
     log_path = job.get("log_path")
     if log_path:
         try:
-            with open(log_path, "r", encoding="utf-8", errors="ignore") as fh:
-                log_tail = clean_terminal_output(fh.read(), max_lines=30)
+            # airodump-ng streams continuous screen redraws to this log, so it
+            # grows to hundreds of MB during a scan. Read only the final chunk
+            # instead of loading the whole file into memory on every poll.
+            with open(log_path, "rb") as fh:
+                fh.seek(0, os.SEEK_END)
+                size = fh.tell()
+                tail_bytes = 64 * 1024
+                fh.seek(max(0, size - tail_bytes))
+                raw = fh.read().decode("utf-8", errors="ignore")
+            log_tail = clean_terminal_output(raw, max_lines=30)
         except OSError:
             pass
     return {

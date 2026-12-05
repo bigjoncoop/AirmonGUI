@@ -4,6 +4,8 @@ import re
 import subprocess
 import time
 
+from ..utils import guard_portal_adapter
+
 from fastapi import APIRouter, HTTPException, Path
 
 from ..models import (
@@ -23,7 +25,7 @@ from ..utils import (
     parse_airodump_csv,
     safe_capture_path,
     sanitize_name,
-    secure_open,
+    start_capped_log,
     set_interface_channel,
     stop_conflicting_airodump_jobs,
 )
@@ -138,6 +140,7 @@ def start_handshake_capture(request: HandshakeCaptureRequest) -> dict:
     scan and locks the interface to it before capturing. Poll the status endpoint to
     detect the handshake.
     """
+    guard_portal_adapter(request.interface)
     enforce_job_quota()
     prefix = (
         sanitize_name(request.output_prefix)
@@ -187,12 +190,9 @@ def start_handshake_capture(request: HandshakeCaptureRequest) -> dict:
         request.interface,
     ]
 
-    log_handle = secure_open(log_path, "w")
-    try:
-        process = subprocess.Popen(command, stdout=log_handle, stderr=log_handle, text=True)
-    except Exception:
-        log_handle.close()
-        raise
+    # airodump-ng repaints its screen continuously; drain it into a size-capped
+    # log so a long capture cannot grow the file to hundreds of MB.
+    process, log_thread = start_capped_log(command, log_path)
 
     job_id = new_job_id()
     JOBS[job_id] = {
@@ -209,7 +209,7 @@ def start_handshake_capture(request: HandshakeCaptureRequest) -> dict:
         "csv_path": csv_path,
         "log_path": log_path,
         "start_time": start_time,
-        "log_handle": log_handle,
+        "log_thread": log_thread,
         "channel_result": channel_result,
         "stopped_scan_jobs": stopped_scan_jobs,
     }
@@ -337,9 +337,11 @@ def stop_handshake_capture(
         except subprocess.TimeoutExpired:
             process.kill()
 
-    log_handle = job.get("log_handle")
-    if log_handle and not log_handle.closed:
-        log_handle.close()
+    # The drain thread exits once the process closes its pipe; wait briefly so
+    # the final log flush lands before we report the job stopped.
+    log_thread = job.get("log_thread")
+    if log_thread:
+        log_thread.join(timeout=5)
 
     output_prefix = job.get("output_prefix", "")
     start_time = job.get("start_time", int(time.time()))

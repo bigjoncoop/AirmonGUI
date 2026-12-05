@@ -8,6 +8,23 @@
       </p>
     </div>
 
+    <!-- Single / Multi mode toggle -->
+    <div class="flex items-center gap-1 bg-slate-900/60 border border-slate-700/60 rounded-xl p-1 w-max">
+      <button
+        @click="mode = 'single'"
+        :class="['px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors',
+          mode === 'single' ? 'bg-cyber-500/20 text-cyber-300' : 'text-slate-400 hover:text-slate-200']"
+      >Single target</button>
+      <button
+        @click="mode = 'multi'"
+        :class="['px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors',
+          mode === 'multi' ? 'bg-cyber-500/20 text-cyber-300' : 'text-slate-400 hover:text-slate-200']"
+      >Multi-target (×3)</button>
+    </div>
+
+    <MultiTargetHandshake v-if="mode === 'multi'" />
+
+    <template v-if="mode === 'single'">
     <!-- Legal disclaimer -->
     <div class="alert-warning">
       ⚠ Only use against networks you own or have explicit written authorisation to test.
@@ -436,12 +453,14 @@
         </button>
       </div>
     </div>
+    </template>
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { api } from '../api/index.js'
+import MultiTargetHandshake from '../components/MultiTargetHandshake.vue'
 import { useHandshake } from '../composables/useHandshake.js'
 import { useInterfaces } from '../composables/useInterfaces.js'
 import { useNav } from '../composables/useNav.js'
@@ -478,6 +497,7 @@ const form = reactive({
   outputPrefix: '',
 })
 
+const mode = ref('single')  // 'single' | 'multi'
 const stage = ref(0)  // 0 = configure, 1 = capturing, 2 = complete
 const startingCapture = ref(false)
 const doStopping = ref(false)

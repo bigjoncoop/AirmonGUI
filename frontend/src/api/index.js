@@ -36,6 +36,7 @@ async function request(path, options = {}) {
 }
 
 export const api = {
+  portal: (path, body, method) => request('/portal' + path, body === undefined ? {} : { method: method || 'POST', body }),
   health: () => request('/health'),
   authStatus: () => request('/auth/status'),
   verify: () => request('/auth/verify'),

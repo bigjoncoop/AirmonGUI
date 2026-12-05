@@ -127,6 +127,7 @@ const toolsOk = ref(false)
 const killing = ref(false)
 
 const allNavItems = [
+  { id: 'portal', icon: Wifi, label: 'Captive Portal', description: 'Isolated authorized lab' },
   { id: 'overview', icon: LayoutDashboard, label: 'Overview', description: 'Dashboard & quick actions' },
   { id: 'monitor', icon: Radio, label: 'Monitor Mode', description: 'airmon-ng · enable/disable' },
   { id: 'scan', icon: ScanSearch, label: 'Network Scan', description: 'airodump-ng · live capture' },

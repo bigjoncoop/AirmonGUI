@@ -11,6 +11,7 @@ const token = ref(sessionStorage.getItem(STORAGE_KEY) || '')
 // backend confirms it is on.
 const authRequired = ref(true)
 const authChecked = ref(false)
+const localAuthenticated = ref(false)
 const terminalEnabled = ref(false)
 
 export function getToken() {
@@ -33,9 +34,10 @@ export function setToken(value) {
 }
 
 export function clearToken() {
+  localAuthenticated.value = false
   setToken('')
 }
 
 export function useAuth() {
-  return { token, authRequired, authChecked, terminalEnabled, setToken, clearToken }
+  return { token, authRequired, authChecked, terminalEnabled, localAuthenticated, setToken, clearToken }
 }

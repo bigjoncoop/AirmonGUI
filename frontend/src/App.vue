@@ -66,6 +66,7 @@ import CrackView from './views/CrackView.vue'
 import LogsView from './views/LogsView.vue'
 import CapturesView from './views/CapturesView.vue'
 import SignalView from './views/SignalView.vue'
+import CaptivePortalView from './views/CaptivePortalView.vue'
 import TerminalView from './views/TerminalView.vue'
 import { api } from './api/index.js'
 import { useNav } from './composables/useNav.js'
@@ -76,16 +77,17 @@ import { useCrack } from './composables/useCrack.js'
 import { useHandshake } from './composables/useHandshake.js'
 
 const { currentView, sidebarOpen } = useNav()
-const { token, authRequired, authChecked, terminalEnabled } = useAuth()
+const { token, authRequired, authChecked, terminalEnabled, localAuthenticated } = useAuth()
 
 // Show the unlock screen only when the backend requires a token and we have none.
-const needsToken = computed(() => authRequired.value && !token.value)
+const needsToken = computed(() => authRequired.value && !token.value && !localAuthenticated.value)
 const { refresh: refreshInterfaces } = useInterfaces()
 const { resume: resumeScan } = useScan()
 const { resume: resumeCrack } = useCrack()
 const { resume: resumeHandshake } = useHandshake()
 
 const views = {
+  portal: CaptivePortalView,
   overview: OverviewView,
   monitor: MonitorView,
   scan: ScanView,
@@ -126,6 +128,7 @@ const ready = computed(() => authChecked.value && !needsToken.value)
 onMounted(async () => {
   try {
     const status = await api.authStatus()
+    try { await api.verify(); localAuthenticated.value = true } catch { /* Explicit token required outside local launcher. */ }
     setUiStatus(status)
   } catch {
     // Backend unreachable: assume auth is required and keep the terminal hidden.

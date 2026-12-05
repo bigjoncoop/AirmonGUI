@@ -70,7 +70,7 @@ def _token_from_subprotocols(websocket: WebSocket) -> str | None:
 @router.websocket("/ws/terminal")
 async def terminal_endpoint(websocket: WebSocket) -> None:
     reason = terminal_gate(
-        websocket.headers.get("origin"), _token_from_subprotocols(websocket)
+        websocket.headers.get("origin"), _token_from_subprotocols(websocket) or websocket.headers.get("x-auth-token")
     )
     if reason is not None:
         # 1008 = policy violation. Closed before accept(), so no shell is spawned.

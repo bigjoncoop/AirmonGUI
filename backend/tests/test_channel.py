@@ -60,14 +60,13 @@ def test_scan_starts_despite_failed_channel_lock(client, monkeypatch):
         def poll(self):
             return None
 
-    monkeypatch.setattr(airodump.subprocess, "Popen", lambda *a, **k: FakeProc())
+    class FakeThread:
+        def join(self, timeout=None):
+            pass
 
-    class FakeHandle:
-        closed = False
-        def close(self):
-            self.closed = True
-
-    monkeypatch.setattr(airodump, "secure_open", lambda *a, **k: FakeHandle())
+    monkeypatch.setattr(
+        airodump, "start_capped_log", lambda *a, **k: (FakeProc(), FakeThread())
+    )
 
     resp = client.post("/api/airodump/start", json={"interface": "wlan0mon", "channel": "1"})
     assert resp.status_code == 200
